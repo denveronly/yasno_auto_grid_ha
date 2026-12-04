@@ -100,3 +100,49 @@ async def test_dtek_flow_and_entities(hass, freezer):
         assert states[f"binary_sensor.{prefix}_schedule"] == "on"
         assert states[f"sensor.{prefix}_outage_hours_today"] == "5.0"  # 1 + 0.5 + 0.5 + 3
         assert states[f"sensor.{prefix}_minutes_to_probable_outage"] == str(9 * 60)  # tomorrow 05:00
+
+
+def test_from_dtek_unwraps_raw():
+    wrapped = {"schemaVersion": "1.0", "raw": {"fact": DATA["fact"], "preset": DATA["preset"]}}
+    assert dtek._from_dtek(wrapped) == {"fact": DATA["fact"], "preset": DATA["preset"]}
+    assert dtek._from_dtek(DATA)["fact"] is DATA["fact"]
+    assert dtek._from_dtek({"something": 1}) is None
+
+
+def test_from_wattlo_half_hours():
+    # 00:00-01:00 off, 10:30-11:00 off, 14:00-14:30 off, 20:00-21:00 maybe (= power)
+    flags = ["0"] * 48
+    for i in (0, 1, 21, 28):
+        flags[i] = "1"
+    flags[40] = flags[41] = "2"
+    data = dtek._from_wattlo({"days": {"2026-10-29": {"2.2": "".join(flags)}}, "updatedAt": "2026-10-29T18:25:00Z"})
+    assert data["fact"]["update"] == "29.10.2026 20:25"
+    hours = data["fact"]["data"][str(TODAY)]["GPV2.2"]
+    assert (hours["1"], hours["11"], hours["15"], hours["21"], hours["2"]) == ("no", "second", "first", "yes", "yes")
+    now = datetime(2026, 10, 29, 12, 0, tzinfo=KYIV)
+    assert [(o.start.strftime("%H:%M"), o.end.strftime("%H:%M")) for o in outages(dtek.group_data(data, "2.2", now), now)] == [
+        ("00:00", "01:00"), ("10:30", "11:00"), ("14:00", "14:30"),
+    ]
+
+
+async def test_fetch_falls_back_to_the_next_mirror(hass, aioclient_mock):
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    (first, _), (second, _) = dtek.MIRRORS["kyiv-region"]
+    aioclient_mock.get(first, status=404)
+    aioclient_mock.get(second, json={"days": {"2026-10-29": {"2.2": "1" * 2 + "0" * 46}}, "updatedAt": "2026-10-29T18:25:00Z"})
+    data = await dtek.fetch(async_get_clientsession(hass), "kyiv-region")
+    assert data["mirror"] == second
+    assert data["fact"]["data"][str(TODAY)]["GPV2.2"]["1"] == "no"
+
+
+async def test_fetch_all_mirrors_down(hass, aioclient_mock):
+    import pytest
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    from custom_components.yasno.api import YasnoError
+
+    for url, _ in dtek.MIRRORS["kyiv-region"]:
+        aioclient_mock.get(url, status=404)
+    with pytest.raises(YasnoError):
+        await dtek.fetch(async_get_clientsession(hass), "kyiv-region")

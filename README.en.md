@@ -9,9 +9,10 @@ Planned power outage schedule for your address or group:
 - **Kyiv, Dnipro** – from [Yasno](https://yasno.ua); the outage group is found by **street
   and house number**.
 - **Kyiv region** – the DTEK KREM schedule ([dtek-krem.com.ua](https://www.dtek-krem.com.ua/ua/shutdowns)),
-  read from the [outage-data-ua](https://github.com/Baskerville42/outage-data-ua) mirror,
-  which loads the DTEK site with a headless browser every few minutes (the site itself
-  blocks scripts). You choose your group (черга); find it once by address on the DTEK site.
+  read from public mirrors that load the DTEK site with a headless browser every few
+  minutes (the site itself blocks scripts): [mrkaktuz/outages-data](https://github.com/mrkaktuz/outages-data),
+  or [wattlo-data](https://github.com/termit-uanic/wattlo-data) when it does not answer
+  (no weekly probable schedule there). You choose your group (черга); find it once by address on the DTEK site.
 
 The old `api.yasno.com.ua/api/v1/pages/home/schedule-turn-off-electricity` no longer
 exists; this integration uses the current `app.yasno.ua` blackout-service API.

@@ -1,8 +1,13 @@
-"""DTEK schedules (Kyiv region, DTEK KREM) from the outage-data-ua mirror.
+"""DTEK schedules (Kyiv region, DTEK KREM) from public GitHub mirrors of the DTEK site.
 
-The DTEK sites (dtek-krem.com.ua, …) sit behind bot protection; the mirror at
-github.com/Baskerville42/outage-data-ua reads them with a headless browser every few
-minutes and publishes the site's own data as JSON:
+The DTEK sites (dtek-krem.com.ua, …) sit behind bot protection, so the schedule is read
+from mirrors that load the site with a headless browser, tried in order:
+
+- github.com/mrkaktuz/outages-data – the site's own data under "raw" (below);
+- github.com/termit-uanic/wattlo-data – 48 half-hour flags per group and day
+  ("0" power, "1" off, "2" maybe), no weekly preset.
+
+(github.com/Baskerville42/outage-data-ua, used up to 0.3.0, is gone.) The site's data:
 
     fact.data   {"<unix midnight>": {"GPV1.1": {"1": "yes", ..., "24": "no"}}}  today, tomorrow
     fact.update "29.10.2026 20:25"
@@ -22,26 +27,77 @@ import aiohttp
 
 from .api import HEADERS, KYIV, SLOT_OUTAGE, STATUS_NO_OUTAGES, STATUS_SCHEDULE, STATUS_WAITING, TIMEOUT, YasnoError
 
-DATA_URL = "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/{region}.json"
-
-# Kyiv and Dnipro come from Yasno itself; the mirror also has kyiv, dnipro and odesa.
+# Kyiv and Dnipro come from Yasno itself.
 REGIONS = {"kyiv-region": "Київська область"}
+
+# region -> mirrors in order: (url, kind)
+MIRRORS = {
+    "kyiv-region": (
+        ("https://raw.githubusercontent.com/mrkaktuz/outages-data/data/dtek-krem.json", "dtek"),
+        ("https://raw.githubusercontent.com/termit-uanic/wattlo-data/main/data/v1/regions/kyivska-oblast.json", "wattlo"),
+    ),
+}
 
 FACT_OFF = {"no": (0, 60), "first": (0, 30), "second": (30, 60)}
 PRESET_OFF = {"maybe": (0, 60), "mfirst": (0, 30), "msecond": (30, 60), **FACT_OFF}
 
 
 async def fetch(session: aiohttp.ClientSession, region: str) -> dict[str, Any]:
-    url = DATA_URL.format(region=region)
-    try:
-        async with session.get(url, headers=HEADERS, timeout=TIMEOUT) as resp:
-            resp.raise_for_status()
-            data = await resp.json(content_type=None)
-    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-        raise YasnoError(f"{url}: {err}") from err
+    """The first mirror that answers, as {"fact": …, "preset": …, "mirror": url}."""
+    errors = []
+    for url, kind in MIRRORS[region]:
+        try:
+            async with session.get(url, headers=HEADERS, timeout=TIMEOUT) as resp:
+                resp.raise_for_status()
+                data = await resp.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            errors.append(f"{url}: {err}")
+            continue
+        parsed = _from_dtek(data) if kind == "dtek" else _from_wattlo(data)
+        if parsed is None:
+            errors.append(f"{url}: unexpected response")
+            continue
+        return {**parsed, "mirror": url}
+    raise YasnoError("; ".join(errors))
+
+
+def _from_dtek(data: Any) -> dict[str, Any] | None:
+    """The DTEK site's own data, at the top level or under "raw"."""
+    if isinstance(data, dict) and isinstance(data.get("raw"), dict):
+        data = data["raw"]
     if not isinstance(data, dict) or not isinstance(data.get("fact"), dict):
-        raise YasnoError(f"{url}: unexpected response")
-    return data
+        return None
+    return {"fact": data["fact"], "preset": data.get("preset") or {}}
+
+
+WATTLO_HOUR = {("1", "1"): "no", ("1", "0"): "first", ("0", "1"): "second"}
+
+
+def _from_wattlo(data: Any) -> dict[str, Any] | None:
+    """{"days": {"2026-12-04": {"2.2": "1100…"}}} (48 half hours) -> the DTEK fact shape.
+    "2" (maybe) counts as power: there is no weekly preset to put it in."""
+    if not isinstance(data, dict) or not isinstance(data.get("days"), dict):
+        return None
+    fact: dict[str, Any] = {}
+    for day, queues in data["days"].items():
+        try:
+            midnight = datetime.combine(datetime.strptime(day, "%Y-%m-%d").date(), datetime.min.time(), KYIV)
+        except ValueError:
+            continue
+        hours_by_group = {}
+        for group, flags in (queues or {}).items():
+            if not isinstance(flags, str) or len(flags) != 48:
+                continue
+            hours_by_group[f"GPV{group}"] = {
+                str(h + 1): WATTLO_HOUR.get((flags[2 * h], flags[2 * h + 1]), "yes") for h in range(24)
+            }
+        fact[str(int(midnight.timestamp()))] = hours_by_group
+    updated = data.get("updatedAt")
+    try:
+        update = datetime.fromisoformat(str(updated).replace("Z", "+00:00")).astimezone(KYIV).strftime("%d.%m.%Y %H:%M")
+    except ValueError:
+        update = None
+    return {"fact": {"data": fact, "update": update}, "preset": {}}
 
 
 def groups(data: dict[str, Any]) -> list[str]:

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- **Kyiv region works again.** The outage-data-ua mirror was deleted (404), so setup failed
+  with "Failed setup, will retry". The DTEK schedule now comes from
+  [mrkaktuz/outages-data](https://github.com/mrkaktuz/outages-data), and from
+  [wattlo-data](https://github.com/termit-uanic/wattlo-data) when that one does not answer
+  (without the weekly probable schedule). Nothing to set up again.
+
 ## 0.3.0
 
 - **Kyiv region (DTEK KREM)**: a second source. Choose *Kyiv region (DTEK)* and your group;
